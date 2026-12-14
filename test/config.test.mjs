@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { buildCatalog, isCatalogReady } from "../src/catalog.mjs";
+import { buildCatalog, isCatalogReady, syncCatalog } from "../src/catalog.mjs";
 import {
   buildInstalledConfig,
   ensureManagedRouterBinding,
@@ -433,4 +433,16 @@ test("catalog readiness rejects malformed field types and duplicate slugs", () =
   assert.equal(isCatalogReady(duplicate), false);
   assert.equal(isCatalogReady({ models: [] }), false);
   assert.equal(isCatalogReady(null), false);
+});
+
+test("install on a Codex that was never opened says so instead of a raw ENOENT", () => {
+  const home = mkdtempSync(join(tmpdir(), "dscodex-no-cache-"));
+  try {
+    assert.throws(
+      () => syncCatalog({ cachePath: join(home, "models_cache.json"), catalogPath: join(home, "dscodex-models.json") }),
+      /open Codex once/,
+    );
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

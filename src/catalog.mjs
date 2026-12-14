@@ -1,4 +1,4 @@
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { DEEPSEEK_MODELS, deepSeekModelFor } from "./constants.mjs";
 
 const HIGH = {
@@ -152,6 +152,10 @@ export function writeCatalog({ catalogPath, catalog }) {
 }
 
 export function syncCatalog({ cachePath, catalogPath }) {
+  // A Codex that has never been opened has no model cache to borrow a template from.
+  if (!existsSync(cachePath)) {
+    throw new Error(`${cachePath} does not exist yet; open Codex once so it caches its model list, then retry`);
+  }
   const cache = JSON.parse(readFileSync(cachePath, "utf8"));
   return writeCatalog({ catalogPath, catalog: buildCatalog(cache) });
 }
