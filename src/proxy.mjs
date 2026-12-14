@@ -627,6 +627,28 @@ function upstreamPath(pathname) {
   return pathname.startsWith("/v1/") ? pathname.slice(3) : pathname;
 }
 
+function requestError(statusCode, message) {
+  return Object.assign(new Error(message), { statusCode, clientMessage: message });
+}
+
+const redactUrlCredentials = (text) => text.replace(/\/\/[^/\s@]+@/g, "//***@");
+
+// Codex retries a 502 several times and then shows its message verbatim, so a bare
+// "upstream request failed" left users guessing whether DeepSeek, ChatGPT, the proxy
+// or the router was at fault (#31). undici wraps the real reason in `cause`.
+function unreachableUpstream(error, target, deepSeek) {
+  const cause = error?.cause ?? error;
+  const reason = redactUrlCredentials(String(cause?.message ?? error?.message ?? error));
+  const code = typeof cause?.code === "string" && !reason.includes(cause.code) ? `${cause.code}: ` : "";
+  const route = deepSeek
+    ? "DeepSeek is dialed directly, never through the proxy"
+    : "ChatGPT goes through the proxy from `node src/cli.mjs proxy status`, if one is set";
+  return requestError(
+    502,
+    `DSCodex could not reach ${target.host} (${code}${reason}). ${route}; check that network path.`,
+  );
+}
+
 export function createProxyServer({
   deepSeekKey = process.env.DEEPSEEK_API_KEY,
   deepSeekBaseUrl = DEEPSEEK_BASE_URL,
@@ -723,6 +745,7 @@ export function createProxyServer({
         decoded = decodeBody(raw, request.headers["content-encoding"], maxDecodedBytes);
       } catch (error) {
         if (error?.code === "ERR_BUFFER_TOO_LARGE") error.statusCode = 413;
+        else throw requestError(400, `DSCodex could not decode the request body: ${error.message}`);
         throw error;
       }
       if (decoded.length > maxDecodedBytes) {
@@ -730,7 +753,12 @@ export function createProxyServer({
         error.statusCode = 413;
         throw error;
       }
-      const parsed = JSON.parse(decoded.toString("utf8"));
+      let parsed;
+      try {
+        parsed = JSON.parse(decoded.toString("utf8"));
+      } catch {
+        throw requestError(400, "DSCodex could not parse the request body as JSON");
+      }
       const deepSeekModel = deepSeekModelFor(parsed.model);
       const deepSeek = Boolean(deepSeekModel);
       const compactionRequest = deepSeek && isCompactionRequest(parsed);
@@ -811,11 +839,13 @@ export function createProxyServer({
         body: outgoingBody,
         redirect: "manual",
         signal: controller.signal,
+      }).catch((error) => {
+        throw controller.signal.aborted ? error : unreachableUpstream(error, target, deepSeek);
       });
       if (compactionRequest && upstream.ok) {
         const upstreamText = await upstream.text();
         const { summary, usage } = parseCompactionUpstream(upstreamText);
-        if (!summary) throw new Error("DeepSeek compaction response contained no summary text");
+        if (!summary) throw requestError(502, "DeepSeek compaction response contained no summary text");
         logger.info?.(`deepseek-compaction ${pathname} -> ${upstream.status} ${Date.now() - startedAt}ms`);
         sendCompactionStream(response, {
           summary,
@@ -835,6 +865,9 @@ export function createProxyServer({
       }
       const stream = Readable.fromWeb(upstream.body);
       stream.on("error", (error) => {
+        // Codex hangs up as soon as it reads response.completed, which aborts the rest
+        // of the upstream read; that is a finished turn, not a network fault.
+        if (controller.signal.aborted) return;
         // Otherwise invisible: the client only sees a truncated SSE stream and
         // retries with "stream disconnected before completion".
         logger.error?.(`upstream stream ended early: ${error instanceof Error ? error.message : String(error)}`);
@@ -845,11 +878,12 @@ export function createProxyServer({
       logger.error?.(`proxy error (${direction} ${pathname}): ${error instanceof Error ? error.message : String(error)}`);
       if (!response.headersSent && !response.destroyed) {
         const status = Number.isInteger(error?.statusCode) ? error.statusCode : 502;
-        const message = status !== 413
-          ? "DSCodex upstream request failed"
-          : error?.upstreamBytes
-            ? error.message
-            : "Request body too large";
+        const message = error?.clientMessage
+          ?? (status !== 413
+            ? "DSCodex upstream request failed"
+            : error?.upstreamBytes
+              ? error.message
+              : "Request body too large");
         json(response, status, { error: { message } });
       } else {
         response.destroy(error instanceof Error ? error : undefined);

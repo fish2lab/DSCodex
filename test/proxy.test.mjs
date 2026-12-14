@@ -610,6 +610,110 @@ test("returns an explicit error when a DeepSeek model is selected without a key"
   }
 });
 
+async function closedPortUrl() {
+  const server = net.createServer();
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = server.address();
+  server.close();
+  await once(server, "close");
+  return `http://127.0.0.1:${port}`;
+}
+
+test("an unreachable upstream is reported with its host and cause, not a bare 502 (#31)", async (t) => {
+  const deadUrl = await closedPortUrl();
+  const proxy = createProxyServer({
+    deepSeekKey: "test-key",
+    deepSeekBaseUrl: deadUrl,
+    chatGptBaseUrl: deadUrl.replace("http://", "http://user:secret@"),
+    logger: { info() {}, error() {} },
+    routerToken: ROUTER_TOKEN,
+  });
+  const proxyUrl = await listen(proxy);
+  t.after(() => close(proxy));
+  const send = (model) => fetch(route(proxyUrl), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model, input: [] }),
+  });
+
+  const deepSeek = await send("deepseek/deepseek-flash");
+  assert.equal(deepSeek.status, 502);
+  const deepSeekMessage = (await deepSeek.json()).error.message;
+  assert.match(deepSeekMessage, new RegExp(`could not reach ${new URL(deadUrl).host.replace(".", "\\.")}`));
+  assert.match(deepSeekMessage, /ECONNREFUSED/);
+  assert.match(deepSeekMessage, /dialed directly/);
+
+  const gpt = await send("gpt-5.5");
+  assert.equal(gpt.status, 502);
+  const gptMessage = (await gpt.json()).error.message;
+  assert.match(gptMessage, /proxy status/);
+  assert.doesNotMatch(gptMessage, /secret/);
+});
+
+test("a client hanging up after response.completed is not logged as an upstream failure", async (t) => {
+  let upstreamResponse;
+  const upstream = http.createServer((request, response) => {
+    request.resume();
+    upstreamResponse = response;
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write("event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n");
+  });
+  const errors = [];
+  const proxy = createProxyServer({
+    deepSeekKey: "test-key",
+    deepSeekBaseUrl: await listen(upstream),
+    logger: { info() {}, error(message) { errors.push(message); } },
+    routerToken: ROUTER_TOKEN,
+  });
+  const proxyUrl = await listen(proxy);
+  t.after(async () => { await close(proxy); await close(upstream); });
+
+  const hangUp = new AbortController();
+  const response = await fetch(route(proxyUrl), {
+    method: "POST",
+    body: JSON.stringify({ model: "deepseek/deepseek-flash", input: [] }),
+    signal: hangUp.signal,
+  });
+  const reader = response.body.getReader();
+  await reader.read();
+  hangUp.abort();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual(errors, []);
+
+  const broken = await fetch(route(proxyUrl), {
+    method: "POST",
+    body: JSON.stringify({ model: "deepseek/deepseek-flash", input: [] }),
+  });
+  const brokenReader = broken.body.getReader();
+  await brokenReader.read();
+  upstreamResponse.socket.destroy();
+  await brokenReader.read().catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(errors.filter((message) => /ended early/.test(message)).length, 1);
+});
+
+test("a request body that is not JSON is a 400, not an upstream failure", async (t) => {
+  const proxy = createProxyServer({
+    deepSeekKey: "test-key",
+    deepSeekBaseUrl: await closedPortUrl(),
+    logger: { info() {}, error() {} },
+    routerToken: ROUTER_TOKEN,
+  });
+  const proxyUrl = await listen(proxy);
+  t.after(() => close(proxy));
+  const notJson = await fetch(route(proxyUrl), { method: "POST", body: "{not json" });
+  assert.equal(notJson.status, 400);
+  assert.match((await notJson.json()).error.message, /not .*JSON|as JSON/);
+  const badEncoding = await fetch(route(proxyUrl), {
+    method: "POST",
+    headers: { "content-encoding": "gzip" },
+    body: "plain bytes",
+  });
+  assert.equal(badEncoding.status, 400);
+  assert.match((await badEncoding.json()).error.message, /could not decode/);
+});
+
 test("rejects requests without the router token, while OAuth remains optional", async (t) => {
   let upstreamHits = 0;
   const upstream = http.createServer(async (request, response) => {
