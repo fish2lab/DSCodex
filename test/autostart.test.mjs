@@ -353,6 +353,11 @@ test("failed Windows autostart registration leaves a healthy manual router runni
   const port = 20_000 + Math.floor(Math.random() * 20_000);
   const paths = prepareRouterHome(codexHome, port);
   const env = routerEnv(codexHome);
+  // Fail registration through the fake scheduler hook. A bogus SystemRoot is not
+  // enough: under MSYS shells the inherited SYSTEMROOT wins, registration succeeds,
+  // and the user's real DSCodex task is rewritten to point at this temporary
+  // home's VBS, which is deleted below (#32).
+  const { hook, taskLog } = fakeWindowsTaskHook(codexHome);
   const child = spawn(process.execPath, [CLI, "serve", "--port", String(port)], {
     env,
     stdio: ["ignore", "ignore", "pipe"],
@@ -361,9 +366,12 @@ test("failed Windows autostart registration leaves a healthy manual router runni
     await waitForFile(paths.pid, "router pid file");
     const failed = await runCli(["autostart", "enable", "--port", String(port)], {
       ...env,
-      SystemRoot: "C:\\dscodex-missing-windows-root",
+      NODE_OPTIONS: `--require=${hook}`,
+      DSCODEX_TEST_TASK_LOG: taskLog,
+      DSCODEX_TEST_FAIL_POWERSHELL: "1",
     });
     assert.notEqual(failed.code, 0, `${failed.stdout}\n${failed.stderr}`);
+    assert.match(failed.stderr, /simulated registration failure/);
 
     const status = await runCli(["status", "--port", String(port)], env);
     assert.equal(status.code, 0, `${status.stdout}\n${status.stderr}`);
