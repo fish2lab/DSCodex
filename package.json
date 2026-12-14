@@ -1,6 +1,6 @@
 {
   "name": "dscodex",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "private": true,
   "type": "module",
   "description": "Use DeepSeek V4.1 Flash and GPT side by side in stock ChatGPT/Codex via a local Responses API router, including official GPT WebSocket reconnect",
@@ -28,6 +28,7 @@
     "dscodex": "./src/cli.mjs"
   },
   "scripts": {
+    "pretest": "node --eval \"import('ws').catch(()=>{console.error('The router needs the ws package: run npm install first.');process.exit(1)})\"",
     "test": "node --test",
     "smoke:picker": "node ./scripts/picker-smoke.mjs",
     "smoke:state": "node ./scripts/state-smoke.mjs",
@@ -40,6 +41,6 @@
   },
   "license": "MIT",
   "dependencies": {
-    "ws": "^8.21.3"
+    "ws": "^8.23.2"
   }
 }

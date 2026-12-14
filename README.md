@@ -161,6 +161,21 @@ ChatGPT 桌面端 26.908+ 会先连 `ws://127.0.0.1:10110/<token>/v1/responses`�
 
 能。工具调用和 web search 走 DeepSeek Responses API；Flash 原生处理图片，包括工具返回的图片；自动或手动压缩由 DSCodex 生成加密的 Codex compaction item。
 
+### ChatGPT 额度用完后，DeepSeek 也发不出去？
+
+这是 ChatGPT 桌面端自己的闸门，请求根本没有发到 DSCodex。登录方式是 ChatGPT、`/wham/usage` 返回 `rate_limit.allowed: false`、账号又没有 credits 时，桌面端会禁用本地任务的发送按钮，不管选的是哪个模型（26.1209 的前端代码里就是这条判断）。用量由 App 直接向 `chatgpt.com` 查询，不经过 `openai_base_url`，所以路由器没法替它放行（#29、#31）。额度恢复前：
+
+- 在终端用 Codex CLI 继续：`codex -m deepseek/deepseek-flash`。CLI 发送前不查额度，DeepSeek 请求照常经过路由器。
+- 一定要留在桌面端，只能让 Codex 改用一个不需要 ChatGPT 登录的 provider，magpie 一类网关就是在额度耗尽时这样切换、再重启 app-server 的。代价是那段时间桌面端不再处于 ChatGPT 登录状态。DSCodex 的前提是 GPT 与 DeepSeek 共用一份 ChatGPT 登录，所以不做这种切换。
+
+### 会触发 OpenAI 风控，或者让模型「降智」吗？
+
+GPT 请求的请求体和 OAuth 头都是 Codex 自己发出的，路由器原样转发。只有一种情况会改写：历史里混进了 DeepSeek 的 reasoning 或 DSCodex 的压缩项，这时不改 ChatGPT 会直接回 400。出口 IP 仍是你自己的网络或代理。唯一能看到的差别是，到 `chatgpt.com` 的 TLS 连接由 Node 发起，不是 Codex 自带的 Rust 客户端。目前没有人报告因此被封号或降级，但这不能当作保证（#30）。DeepSeek 请求既不加系统提示，也不截断上下文，只按 API 的要求改格式；思考强度 low / medium / high 折成 `high`，其余折成 `max`（默认 Max）。
+
+### 经常连接超时、网络不通？
+
+从 v1.4.1 起，路由器连不上上游时，返回的 502 会写明连的是哪个主机、底层原因（如 `ECONNREFUSED`、`UND_ERR_CONNECT_TIMEOUT`）和走的哪条网络路径，Codex 重试完会原样显示出来。DeepSeek 永远直连 `api.deepseek.com`，不走代理；GPT 走 `node src/cli.mjs proxy status` 显示的代理。GPT 和 DeepSeek 同时不通，多半是路由器没在运行：用 `node src/cli.mjs doctor` 看 `proxy_running`，建议执行 `autostart enable`。日志在 `~/.codex/dscodex/server.log`。
+
 ## 已知边界
 
 - **用量统计。** Codex 的 Profile 页面只读，DeepSeek 用量无法计入。

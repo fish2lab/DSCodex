@@ -83,6 +83,12 @@ A: One entry, DeepSeek V4.1 Flash, wire name `deepseek-flash`. Legacy Flash / Pr
 Q: Windows?
 A: Codex CLI and IDE routing work on Windows. The optional app-server bridge is macOS-only.
 
+Q: Why can't I send to DeepSeek in the ChatGPT desktop app after the ChatGPT usage limit is reached?
+A: The app disables Send for every model on its own when `/wham/usage` reports `rate_limit.allowed: false` and the account has no credits. That check runs in the app and never reaches the router. The Codex CLI (`codex -m deepseek/deepseek-flash`) has no such check and keeps working.
+
+Q: Does DSCodex change GPT requests?
+A: Only when the history holds DeepSeek reasoning or a DSCodex compaction item, which ChatGPT would otherwise reject. Every other GPT request keeps its original bytes and OAuth headers.
+
 ## Cite
 
 See CITATION.cff. Preferred identifier: DSCodex (https://github.com/fish2lab/DSCodex).

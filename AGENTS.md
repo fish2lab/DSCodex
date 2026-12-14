@@ -123,7 +123,12 @@ The non-negotiable details:
     path token. `serve` owns a 0600 pid-state file with a per-instance shutdown token. `stop` may
     only use the authenticated shutdown endpoint and must atomically preserve replacement-instance
     state; it must never terminate an unverified or recycled PID. Cap both compressed and
-    decompressed request bytes before parsing JSON.
+    decompressed request bytes before parsing JSON. A body that cannot be decoded or parsed is a
+    400, never a 502. An unreachable upstream answers 502 with a message naming the host, undici's
+    underlying cause (`error.cause`) and the network path (DeepSeek direct, ChatGPT via the
+    configured proxy), URL credentials redacted: Codex shows that message verbatim after its
+    retries, and a bare "upstream request failed" left users unable to tell the router, the proxy
+    and the upstream apart (#31).
 15. The router must reach chatgpt.com for GPT passthrough. Node's fetch ignores proxy environment
     variables by default, so DSCodex resolves a proxy itself, in this order: `DSCODEX_HTTPS_PROXY` /
     `DSCODEX_HTTP_PROXY`, then the standard proxy variables (Node gives lowercase names
@@ -196,3 +201,11 @@ The non-negotiable details:
     a direct HTTP fallback with no reconnect retries. When the hint is missing, a DeepSeek model on
     the accepted socket is still closed with 1008 to force the same fallback. Other upgrade probes
     still receive 426.
+21. When the ChatGPT account is out of usage, the desktop app greys Send for every model,
+    DeepSeek included (#29, #31). The gate is client-side: sign-in is `chatgpt`, the app's own
+    `/wham/usage` read says `rate_limit.allowed: false`, and the account has no credits (ChatGPT
+    26.1209 webview). The app fetches usage from `chatgpt.com/backend-api` directly, never through
+    `openai_base_url`, so no router change can lift it. Do not try to spoof usage or the account:
+    the only working escape is a provider with `requires_openai_auth = false` plus an app-server
+    restart, which signs the app out of ChatGPT and breaks this project's shared-login premise.
+    Point users at the Codex CLI, which has no pre-send usage gate.
